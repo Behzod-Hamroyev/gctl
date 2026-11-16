@@ -1,0 +1,17 @@
+[package]
+name = "gctl-gui"
+description = "Graphical app to configure Logitech G mice on Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hidpp = { path = "../hidpp" }
+# OpenGL (glow) rather than the default wgpu backend: it starts on more
+# systems, including older GPUs and virtual machines.
+eframe = { version = "0.37", default-features = false, features = [
+    "glow",
+    "wayland",
+    "x11",
+    "default_fonts",
+] }

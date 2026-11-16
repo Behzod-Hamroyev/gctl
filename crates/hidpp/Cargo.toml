@@ -1,0 +1,10 @@
+[package]
+name = "hidpp"
+description = "Logitech HID++ 2.0 protocol library for Linux (hidraw)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = "0.2"
+thiserror = "1"

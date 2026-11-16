@@ -1,0 +1,8 @@
+# Let the logged-in desktop user talk to Logitech HID devices over hidraw.
+# Install: sudo cp 70-logitech-ghub.rules /etc/udev/rules.d/
+#          sudo udevadm control --reload && sudo udevadm trigger
+
+# USB cable and Lightspeed/Unifying receivers
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", MODE="0660", TAG+="uaccess"
+# Bluetooth (no USB vendor attribute; match the HID device name BUS:VENDOR:PRODUCT)
+KERNEL=="hidraw*", KERNELS=="0005:046D:*", MODE="0660", TAG+="uaccess"
