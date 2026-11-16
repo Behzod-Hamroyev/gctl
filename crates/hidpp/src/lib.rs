@@ -5,6 +5,7 @@ pub mod backup;
 pub mod device;
 pub mod error;
 pub mod led;
+pub mod macros;
 pub mod mock;
 pub mod models;
 pub mod profile;
@@ -14,5 +15,6 @@ pub use device::{feature, Battery, Device, DpiSpec, OnboardDescription, OnboardM
 pub use device::LedZone;
 pub use error::{Error, Result};
 pub use led::{Color, LedEffect};
+pub use macros::{Macro, MacroEnd, MacroEvent};
 pub use profile::{Binding, Profile, Special};
 pub use transport::{enumerate, HidrawInfo, Transport};

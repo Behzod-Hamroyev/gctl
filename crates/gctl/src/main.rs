@@ -180,6 +180,29 @@ enum ProfileCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Store a macro on a button, e.g. `macro 6 "ctrl+c 50ms ctrl+v"`
+    ///
+    /// Steps are separated by spaces: `a` or `f5` taps a key; `ctrl+shift+a`
+    /// holds the modifiers around the key; `+shift` / `-shift` press or
+    /// release only; `mouse:left` and `media:mute` tap a mouse button or
+    /// media key; `50ms` pauses; `wait-release` pauses until the button is
+    /// let go. End with `repeat` to loop while the button is held, or
+    /// `toggle` to loop until it is pressed again.
+    Macro {
+        /// Button number as listed by `gctl profile`
+        number: u8,
+        /// The macro steps; omit to show the button's current macro
+        steps: Option<String>,
+        /// Type this text instead of giving steps (US keyboard layout)
+        #[arg(long = "type", value_name = "TEXT", conflicts_with = "steps")]
+        text: Option<String>,
+        /// Pause in milliseconds put between steps that have none
+        #[arg(long, value_name = "MS", default_value_t = 20)]
+        gap: u16,
+        /// Set the macro for when a G-Shift button is held
+        #[arg(long)]
+        gshift: bool,
+    },
     /// Store the lighting effect, e.g. `led fixed red` or `led off`
     Led {
         #[command(flatten)]
@@ -625,13 +648,13 @@ fn profile_show(dev: &mut Device, selected: Option<usize>, raw: bool) -> AnyResu
         .collect();
     println!("DPI steps:      {}", steps.join(", "));
     println!("Buttons:");
-    for (i, b) in p.buttons.iter().enumerate() {
-        println!("  {:>2}: {b}", i + 1);
+    for i in 0..p.buttons.len() {
+        println!("  {:>2}: {}", i + 1, button_text(p, false, i));
     }
     if desc.has_g_shift() && p.gshift_buttons.iter().any(|b| *b != hidpp::Binding::Disabled) {
         println!("Buttons while G-Shift is held:");
-        for (i, b) in p.gshift_buttons.iter().enumerate() {
-            println!("  {:>2}: {b}", i + 1);
+        for i in 0..p.gshift_buttons.len() {
+            println!("  {:>2}: {}", i + 1, button_text(p, true, i));
         }
     }
     for zone in &zones {
@@ -646,6 +669,18 @@ fn profile_show(dev: &mut Device, selected: Option<usize>, raw: bool) -> AnyResu
         hex_rows(p.raw(), "  ");
     }
     Ok(())
+}
+
+/// What a button does, with the macro's steps spelled out.
+fn button_text(p: &Profile, gshift: bool, index: usize) -> String {
+    let binding = if gshift { &p.gshift_buttons[index] } else { &p.buttons[index] };
+    match (binding, p.macro_of(gshift, index)) {
+        (hidpp::Binding::Macro { .. }, Some(m)) => format!("macro: {m}"),
+        (hidpp::Binding::Macro { .. }, None) => {
+            "macro (stored in a form this software cannot read)".to_string()
+        }
+        (other, _) => other.to_string(),
+    }
 }
 
 fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) -> AnyResult<()> {
@@ -722,6 +757,40 @@ fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) 
                 );
             }
         }
+        ProfileCommand::Macro { number, steps, text, gap, gshift } => {
+            if number == 0 || number > desc.button_count {
+                return Err(format!("this mouse has buttons 1 to {}", desc.button_count).into());
+            }
+            if gshift && !desc.has_g_shift() {
+                return Err("this mouse has no G-Shift layer".into());
+            }
+            let index = number as usize - 1;
+            let gap = (gap > 0).then_some(gap);
+            let m = match (steps, text) {
+                (Some(steps), _) => hidpp::Macro::parse(&steps, gap)?,
+                (None, Some(text)) => hidpp::Macro::typing(&text, gap)?,
+                (None, None) => {
+                    println!("{}", button_text(&p, gshift, index));
+                    return Ok(());
+                }
+            };
+            let (total, longest) = dev.macro_capacity()?;
+            if m.encoded_len() > longest {
+                return Err(format!(
+                    "this macro needs {} bytes; one macro can be at most {longest} bytes on this mouse",
+                    m.encoded_len()
+                )
+                .into());
+            }
+            p.set_macro(gshift, index, m.clone());
+            if !p.has_left_click() {
+                return Err("that would leave no button doing left click".into());
+            }
+            println!(
+                "Macro: {m} ({} bytes; this mouse holds {total} bytes of macros)",
+                m.encoded_len()
+            );
+        }
         ProfileCommand::Led { args } => {
             let Some(effect) = args.effect()? else {
                 return Err("give an effect: off, fixed <colour>, cycle or breathing <colour>".into());
@@ -756,6 +825,12 @@ fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) 
                 .into());
             }
             p = Profile::parse(&bytes, desc.button_count as usize)?;
+            // A backup holds one profile, not the macros it points at; use
+            // whatever is at those places on the mouse now.
+            dev.resolve_profile_macros(&mut p)?;
+            if p.macro_slots().iter().any(|(_, _, m)| m.is_none()) {
+                println!("Note: this backup refers to a macro that is no longer on the mouse; reassign that button.");
+            }
         }
         ProfileCommand::Reset => {
             let rom_count = desc.profile_count_oob.max(1) as usize;
@@ -765,7 +840,7 @@ fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) 
         }
     }
 
-    if p.to_sector() == stored.profile.to_sector() && !stored.from_rom {
+    if p.same_settings(&stored.profile) && !stored.from_rom {
         println!("Stored profile already matches; nothing written.");
         return Ok(());
     }

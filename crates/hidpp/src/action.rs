@@ -107,6 +107,61 @@ pub fn mouse_names() -> Vec<&'static str> {
     MOUSE.iter().map(|(n, _)| *n).collect()
 }
 
+/// Bitmask for a mouse-button name (`left`, `right`, ...).
+pub fn mouse_mask(name: &str) -> Option<u16> {
+    MOUSE.iter().find(|(n, _)| *n == name).map(|(_, m)| *m)
+}
+
+/// Name of a single mouse button given its bitmask.
+pub fn mouse_name(mask: u16) -> Option<&'static str> {
+    MOUSE.iter().find(|(_, m)| *m == mask).map(|(n, _)| *n)
+}
+
+/// Consumer-control usage for a media-key name.
+pub fn media_usage(name: &str) -> Option<u16> {
+    MEDIA.iter().find(|(n, _)| *n == name).map(|(_, u)| *u)
+}
+
+/// Name of a media key given its consumer-control usage.
+pub fn media_name(usage: u16) -> Option<&'static str> {
+    MEDIA.iter().find(|(_, u)| *u == usage).map(|(n, _)| *n)
+}
+
+/// Modifier keys as keyboard usages, for use as individual key events.
+const MODIFIER_KEYS: &[(&str, u8)] = &[
+    ("ctrl", 0xe0),
+    ("shift", 0xe1),
+    ("alt", 0xe2),
+    ("super", 0xe3),
+    ("rctrl", 0xe4),
+    ("rshift", 0xe5),
+    ("ralt", 0xe6),
+    ("rsuper", 0xe7),
+];
+
+/// Keyboard usage for any key name, including the modifier keys.
+pub fn usage_from_name(name: &str) -> Option<u8> {
+    let name = match name {
+        "control" => "ctrl",
+        "meta" | "win" => "super",
+        other => other,
+    };
+    MODIFIER_KEYS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, u)| *u)
+        .or_else(|| key_code(name))
+}
+
+/// Name of any keyboard usage, including the modifier keys.
+pub fn usage_name(usage: u8) -> Option<String> {
+    MODIFIER_KEYS
+        .iter()
+        .find(|(_, u)| *u == usage)
+        .map(|(n, _)| n.to_string())
+        .or_else(|| key_name(usage))
+}
+
 /// Names of the functions handled inside the mouse (DPI, profile, G-Shift).
 pub fn function_names() -> Vec<&'static str> {
     SPECIAL.iter().map(|(n, _)| *n).collect()

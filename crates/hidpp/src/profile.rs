@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 use crate::led::LedEffect;
+use crate::macros::Macro;
 
 pub const DPI_SLOTS: usize = 5;
 pub const MAX_BUTTONS: usize = 16;
@@ -54,8 +55,9 @@ pub enum Binding {
     Consumer(u16),
     /// A function handled inside the mouse.
     Special(Special),
-    /// Macro stored in onboard memory.
-    Macro { page: u8, offset: u8 },
+    /// A macro stored in onboard memory, by where it starts. The macro's
+    /// contents travel separately (see [`Profile::macros`]).
+    Macro { sector: u16, offset: u16 },
     Disabled,
     /// Anything this library does not decode; kept verbatim.
     Raw([u8; 4]),
@@ -123,7 +125,12 @@ impl Binding {
             (0x80, 0x02) => Binding::Key { modifiers: b[2], code: b[3] },
             (0x80, 0x03) => Binding::Consumer(u16::from_be_bytes([b[2], b[3]])),
             (0x90, f) => Binding::Special(Special::from_byte(f)),
-            (0x00, _) => Binding::Macro { page: b[0], offset: b[2] },
+            // "Run macro": 12 bits of sector, then a 16-bit offset. Sector 0
+            // is the profile directory, so that is not a macro.
+            (hi, lo) if hi >> 4 == 0 && (hi, lo) != (0, 0) => Binding::Macro {
+                sector: ((hi as u16) << 8) | lo as u16,
+                offset: u16::from_be_bytes([b[2], b[3]]),
+            },
             (0xff, _) => Binding::Disabled,
             _ => Binding::Raw(b),
         }
@@ -141,7 +148,11 @@ impl Binding {
                 [0x80, 0x03, hi, lo]
             }
             Binding::Special(s) => [0x90, s.to_byte(), 0x00, 0x00],
-            Binding::Macro { page, offset } => [page, 0x00, offset, 0x00],
+            Binding::Macro { sector, offset } => {
+                let [sh, sl] = (sector & 0x0fff).to_be_bytes();
+                let [oh, ol] = offset.to_be_bytes();
+                [sh, sl, oh, ol]
+            }
             Binding::Disabled => [0xff, 0xff, 0xff, 0xff],
             Binding::Raw(b) => b,
         }
@@ -188,7 +199,7 @@ impl fmt::Display for Binding {
                 };
                 write!(f, "{name}")
             }
-            Binding::Macro { page, offset } => write!(f, "macro (page {page}, offset {offset})"),
+            Binding::Macro { .. } => write!(f, "macro"),
             Binding::Disabled => write!(f, "disabled"),
             Binding::Raw(b) => write!(f, "raw {:02x} {:02x} {:02x} {:02x}", b[0], b[1], b[2], b[3]),
         }
@@ -276,6 +287,12 @@ pub struct Profile {
     pub dpi: [u16; DPI_SLOTS],
     pub buttons: Vec<Binding>,
     pub gshift_buttons: Vec<Binding>,
+    /// The macro each button runs, for buttons bound to [`Binding::Macro`].
+    /// `None` on such a button means its macro could not be read. Filled in
+    /// by the device layer, since macros live outside the profile sector.
+    pub macros: Vec<Option<Macro>>,
+    /// The same for the G-Shift layer.
+    pub gshift_macros: Vec<Option<Macro>>,
     pub name: String,
     /// Stored effect per LED zone; `None` where the sector has no LED block
     /// or holds an effect this library does not model.
@@ -331,6 +348,8 @@ impl Profile {
             dpi,
             buttons: read_buttons(OFF_BUTTONS),
             gshift_buttons: read_buttons(OFF_GSHIFT_BUTTONS),
+            macros: vec![None; button_count],
+            gshift_macros: vec![None; button_count],
             name: String::from_utf16_lossy(&units),
             leds,
             crc_ok,
@@ -390,6 +409,53 @@ impl Profile {
         sector_len >= OFF_LEDS + LED_SLOTS * LED_LEN + 2
     }
 
+    /// Bind a button to a macro. The macro is written to the mouse, and the
+    /// binding given its real address, when the profile is applied.
+    pub fn set_macro(&mut self, gshift: bool, button: usize, m: Macro) {
+        let (bindings, macros) = if gshift {
+            (&mut self.gshift_buttons, &mut self.gshift_macros)
+        } else {
+            (&mut self.buttons, &mut self.macros)
+        };
+        if !matches!(bindings[button], Binding::Macro { .. }) {
+            // Placeholder address until the macro is stored.
+            bindings[button] = Binding::Macro { sector: 1, offset: 0 };
+        }
+        macros[button] = Some(m);
+    }
+
+    /// The macro a button runs, if it is bound to one that could be read.
+    pub fn macro_of(&self, gshift: bool, button: usize) -> Option<&Macro> {
+        let (bindings, macros) = if gshift {
+            (&self.gshift_buttons, &self.gshift_macros)
+        } else {
+            (&self.buttons, &self.macros)
+        };
+        match bindings.get(button) {
+            Some(Binding::Macro { .. }) => macros.get(button).and_then(|m| m.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Every button bound to a macro: `(gshift layer, button, its macro)`.
+    pub fn macro_slots(&self) -> Vec<(bool, usize, Option<&Macro>)> {
+        let mut out = Vec::new();
+        for (gshift, bindings) in [(false, &self.buttons), (true, &self.gshift_buttons)] {
+            for (i, b) in bindings.iter().enumerate() {
+                if matches!(b, Binding::Macro { .. }) {
+                    out.push((gshift, i, self.macro_of(gshift, i)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether two profiles would configure the mouse identically,
+    /// including the contents of their macros.
+    pub fn same_settings(&self, other: &Profile) -> bool {
+        self.to_sector() == other.to_sector() && self.macro_slots() == other.macro_slots()
+    }
+
     /// Stop an onboard custom animation from overriding the LED effects
     /// when this profile is written.
     pub fn clear_custom_animation(&mut self) {
@@ -432,10 +498,18 @@ mod tests {
             [0x90, 0x05, 0x00, 0x00],
             [0xff, 0xff, 0xff, 0xff],
             [0x12, 0x34, 0x56, 0x78],
+            [0x00, 0x02, 0x00, 0x15],
+            [0x00, 0x00, 0x00, 0x00],
         ] {
             assert_eq!(Binding::from_bytes(bytes).to_bytes(), bytes);
         }
         assert_eq!(Binding::from_bytes([0x80, 0x01, 0x00, 0x01]), Binding::Mouse(1));
+        // A macro in sector 2 at offset 0x15; all zeros is not a macro.
+        assert_eq!(
+            Binding::from_bytes([0x00, 0x02, 0x00, 0x15]),
+            Binding::Macro { sector: 2, offset: 0x15 }
+        );
+        assert_eq!(Binding::from_bytes([0, 0, 0, 0]), Binding::Raw([0, 0, 0, 0]));
         assert_eq!(
             Binding::from_bytes([0x90, 0x05, 0, 0]),
             Binding::Special(Special::DpiCycle)

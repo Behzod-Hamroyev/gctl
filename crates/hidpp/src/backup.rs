@@ -10,6 +10,16 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join("gctl"))
 }
 
+/// Save `raw` under `name` in the state directory, replacing any earlier
+/// file of that name. Failure is not an error: this is a convenience copy.
+pub fn save_named_copy(name: &str, raw: &[u8]) -> Option<PathBuf> {
+    let dir = state_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    std::fs::write(&path, raw).ok()?;
+    Some(path)
+}
+
 /// Keep a copy of the profile about to be replaced. The very first copy is
 /// kept forever as `original-profile.bin`; `previous-profile.bin` is
 /// replaced each time. Returns the path of the latter.

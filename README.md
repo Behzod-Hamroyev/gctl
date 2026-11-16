@@ -21,7 +21,7 @@ and battery features. A simulation cannot prove what a real mouse does, so
 `gctl` and the GUI say so when they meet a model nobody has confirmed. If you
 try one, `gctl profile backup` first.
 
-Not supported yet: macros, per-axis DPI and lift-off distance, the stored
+Not supported yet: per-axis DPI and lift-off distance, the stored
 report rate on mice with rates above 1000 Hz, and newer mice that use the
 "profile management" feature instead of onboard profiles.
 
@@ -61,6 +61,12 @@ gctl profile enable 4
 gctl profile button 6 g-shift
 gctl profile button 4 key:f5 --gshift
 
+# Macros: the mouse plays these back by itself
+gctl profile macro 6 "ctrl+c 50ms ctrl+v"
+gctl profile macro 5 --type "Hello!"
+gctl profile macro 4 "mouse:left 40ms repeat"     # repeats while held
+gctl profile macro 6                               # show it
+
 # Immediate, not stored
 gctl dpi 1250
 gctl led breathing blue --period 2000
@@ -71,6 +77,19 @@ Button actions: `left`, `right`, `middle`, `back`, `forward`, `dpi-up`,
 `profile-previous`, `profile-cycle`, `g-shift`, `key:<combo>` (for example
 `key:ctrl+shift+a`, `key:f5`), `media:<name>` (`play-pause`, `next`,
 `previous`, `stop`, `mute`, `volume-up`, `volume-down`) and `disabled`.
+
+Macro steps are separated by spaces: a key (`a`, `f5`, `enter`), a
+combination (`ctrl+shift+a`), `+shift` / `-shift` to press or release only,
+`mouse:left`, `media:mute`, a pause (`50ms`) and `wait-release` (pause until
+the button is let go). End with `repeat` to loop while the button is held or
+`toggle` to loop until it is pressed again. `--gap <ms>` (default 20) puts a
+pause between steps that have none. Macros are stored once in the mouse and
+shared by every button and profile that uses them.
+
+Macro status: key presses, pauses and run-once macros use the encoding that
+other tools read back from real mice. Mouse-button and media steps,
+`wait-release`, `repeat` and `toggle` follow Logitech's published command
+list but have not been confirmed on a real mouse yet.
 
 LED effects: `off`, `fixed <colour>`, `cycle`, `breathing <colour>`, with
 `--period <ms>`, `--brightness <percent>` and, on mice with several lights,
@@ -88,5 +107,6 @@ the first profile ever seen is kept as `original-profile.bin` there.
 - `crates/gctl` — command-line tool
 - `crates/gui` — graphical app (`gctl-gui`)
 
-To try the tools without a mouse, set `GCTL_MOCK=g304`, `g502` or `extended`
-to talk to a simulated one.
+To try the tools without a mouse, set `GCTL_MOCK=g304`, `g502`, `extended` or
+`macros`
+to talk to a simulated one (`macros` is a simulated G304 with macros stored).

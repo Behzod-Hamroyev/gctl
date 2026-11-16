@@ -9,7 +9,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+use std::collections::BTreeMap;
+
 use crate::led::{self, LedEffect};
+use crate::macros::{self, Macro};
+use crate::profile::Binding;
 use crate::profile::{self, Profile};
 use crate::transport::{self, Channel, Transport, LONG_LEN, REPORT_LONG, REPORT_SHORT};
 
@@ -883,7 +887,66 @@ impl Device {
             };
             out.push(stored);
         }
+        let mut cache = BTreeMap::new();
+        for stored in &mut out {
+            self.resolve_macros(&desc, &mut stored.profile, &mut cache)?;
+        }
         Ok(out)
+    }
+
+    /// Sectors that hold macros: everything after the profiles.
+    fn macro_sectors(desc: &OnboardDescription) -> std::ops::Range<u16> {
+        (desc.profile_count as u16 + 1)..(desc.sector_count as u16)
+    }
+
+    /// Fill in `profile.macros` by reading the macro each macro binding
+    /// points at. A macro that cannot be read or understood is left as
+    /// `None`; its binding is kept as it is.
+    fn resolve_macros(
+        &mut self,
+        desc: &OnboardDescription,
+        profile: &mut Profile,
+        cache: &mut BTreeMap<u16, Vec<u8>>,
+    ) -> Result<()> {
+        let body = desc.sector_size as usize - 2;
+        for gshift in [false, true] {
+            let bindings = if gshift { profile.gshift_buttons.clone() } else { profile.buttons.clone() };
+            for (i, binding) in bindings.iter().enumerate() {
+                let Binding::Macro { sector, offset } = *binding else { continue };
+                let readable = sector >= 1 && sector < desc.sector_count as u16 && (offset as usize) < body;
+                let decoded = if readable {
+                    if !cache.contains_key(&sector) {
+                        let bytes = self.read_sector(sector, desc.sector_size)?;
+                        cache.insert(sector, bytes);
+                    }
+                    Macro::decode(&cache[&sector][offset as usize..body]).ok().map(|(m, _)| m)
+                } else {
+                    None
+                };
+                if gshift {
+                    profile.gshift_macros[i] = decoded;
+                } else {
+                    profile.macros[i] = decoded;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fill in the macros of a profile that came from somewhere other than
+    /// [`Self::load_profiles`], such as a backup file.
+    pub fn resolve_profile_macros(&mut self, profile: &mut Profile) -> Result<()> {
+        let desc = self.onboard_description()?;
+        desc.check_supported()?;
+        self.resolve_macros(&desc, profile, &mut BTreeMap::new())
+    }
+
+    /// Bytes available for macros on this mouse, and the longest single
+    /// macro it can hold.
+    pub fn macro_capacity(&mut self) -> Result<(usize, usize)> {
+        let desc = self.onboard_description()?;
+        let per_sector = (desc.sector_size as usize).saturating_sub(2);
+        Ok((Self::macro_sectors(&desc).len() * per_sector, per_sector))
     }
 
     /// Position (in `profiles`) of the profile the mouse is using now.
@@ -927,6 +990,14 @@ impl Device {
                 )));
             }
         }
+        for (_, button, m) in p.macro_slots() {
+            if let Some(m) = m {
+                m.check().map_err(|e| match e {
+                    Error::Invalid(why) => Error::Invalid(format!("button {}: {why}", button + 1)),
+                    other => other,
+                })?;
+            }
+        }
         if self.profile_rate_editable() {
             let ms = p.report_interval_ms;
             let hz = if ms == 0 { 0 } else { 1000 / ms as u32 };
@@ -952,6 +1023,62 @@ impl Device {
         if wanted.len() + 1 > desc.sector_count as usize {
             return Err(Error::Unsupported("not enough onboard memory for every profile".into()));
         }
+
+        // Macros are stored once for the whole mouse. When any button's
+        // macro changes, all of them are laid out afresh and every macro
+        // binding is pointed at its new place.
+        let mut wanted = wanted.to_vec();
+        let macros_changed = current
+            .iter()
+            .zip(&wanted)
+            .any(|(now, want)| now.profile.macro_slots() != want.profile.macro_slots());
+        if macros_changed {
+            let mut unique: Vec<Macro> = Vec::new();
+            for p in &wanted {
+                for (gshift, button, m) in p.profile.macro_slots() {
+                    let Some(m) = m else {
+                        return Err(Error::Unsupported(format!(
+                            "profile {}, button {}{} runs a macro this software cannot read, \
+                             so the macros cannot be rearranged; give that button another \
+                             action first",
+                            p.index + 1,
+                            button + 1,
+                            if gshift { " (G-Shift)" } else { "" }
+                        )));
+                    };
+                    if !unique.contains(m) {
+                        unique.push(m.clone());
+                    }
+                }
+            }
+            let range = Self::macro_sectors(&desc);
+            let packed = macros::pack(&unique, range.start, range.end, desc.sector_size as usize)?;
+            // Macros first, so a binding never points at something unwritten.
+            for (sector, data) in &packed.sectors {
+                let existing = self.read_sector(*sector, desc.sector_size)?;
+                if existing != *data {
+                    crate::backup::save_named_copy(&format!("previous-macros-{sector}.bin"), &existing);
+                    self.write_sector(&desc, *sector, data)?;
+                }
+            }
+            for p in &mut wanted {
+                for gshift in [false, true] {
+                    let count = p.profile.buttons.len();
+                    for i in 0..count {
+                        let Some(m) = p.profile.macro_of(gshift, i).cloned() else { continue };
+                        let at = unique.iter().position(|u| *u == m).expect("collected above");
+                        let (sector, offset) = packed.addresses[at];
+                        let slot = if gshift {
+                            &mut p.profile.gshift_buttons[i]
+                        } else {
+                            &mut p.profile.buttons[i]
+                        };
+                        *slot = Binding::Macro { sector, offset };
+                    }
+                }
+            }
+        }
+        let wanted = &wanted[..];
 
         for (now, want) in current.iter().zip(wanted) {
             let bytes = want.profile.to_sector();

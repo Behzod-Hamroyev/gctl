@@ -203,6 +203,25 @@ impl MockMouse {
         Self::new(s)
     }
 
+    /// The single-profile mouse with two macros already stored, one of them
+    /// on the G-Shift layer.
+    pub fn with_macros() -> Self {
+        let mouse = Self::single_profile();
+        let setup = || -> Result<()> {
+            let mut dev = mouse.device()?;
+            let profiles = dev.load_profiles()?;
+            let mut p = profiles[0].profile.clone();
+            p.set_macro(false, 5, crate::Macro::parse("ctrl+c 50ms ctrl+v", Some(20))?);
+            p.set_macro(false, 3, crate::Macro::parse("mouse:left 40ms repeat", None)?);
+            p.set_macro(true, 4, crate::Macro::typing("gg", Some(15))?);
+            dev.apply_profile(&profiles, 0, &p)?;
+            Ok(())
+        };
+        setup().expect("the simulated mouse accepts its own macros");
+        mouse.0.lock().unwrap().sector_writes = 0;
+        mouse
+    }
+
     /// Open a [`Device`] that talks to this simulated mouse.
     pub fn device(&self) -> Result<Device> {
         Device::with_transport(Box::new(self.clone()), 0)
@@ -215,6 +234,7 @@ pub fn by_name(name: &str) -> Option<MockMouse> {
         "g304" | "single" => Some(MockMouse::single_profile()),
         "g502" | "multi" => Some(MockMouse::multi_profile()),
         "extended" => Some(MockMouse::extended()),
+        "macros" => Some(MockMouse::with_macros()),
         _ => None,
     }
 }
@@ -547,6 +567,7 @@ mod tests {
     use super::*;
     use crate::device::{DpiSpec, OnboardMode};
     use crate::led::{Color, LedEffect};
+    use crate::macros::Macro;
     use crate::profile::{self, Binding};
     use crate::Error;
 
@@ -813,6 +834,165 @@ mod tests {
         let s = mouse.0.lock().unwrap();
         // Writing lights on an RGB-effects mouse clears the custom animation.
         assert_eq!(s.sectors[&1][252], 0x00);
+    }
+
+    #[test]
+    fn macro_is_stored_and_read_back() {
+        let mouse = MockMouse::single_profile();
+        let mut dev = mouse.device().unwrap();
+        let profiles = dev.load_profiles().unwrap();
+        let copy = Macro::parse("ctrl+c 50ms", None).unwrap();
+        let paste = Macro::parse("ctrl+v", None).unwrap();
+
+        let mut edited = profiles[0].profile.clone();
+        edited.set_macro(false, 5, copy.clone());
+        edited.set_macro(false, 3, paste.clone());
+        // The same macro on a second button is stored only once.
+        edited.set_macro(true, 4, copy.clone());
+        assert!(!edited.same_settings(&profiles[0].profile));
+        dev.apply_profile(&profiles, 0, &edited).unwrap();
+
+        {
+            let s = mouse.0.lock().unwrap();
+            // One profile, so macros start in sector 2. Buttons are visited
+            // in order, so button 4's macro comes first.
+            let macros = &s.sectors[&2];
+            assert!(profile::sector_crc_ok(macros));
+            let first = paste.encode();
+            let second = copy.encode();
+            assert_eq!(&macros[..first.len()], &first[..]);
+            assert_eq!(&macros[first.len()..first.len() + second.len()], &second[..]);
+            assert_eq!(macros[first.len() + second.len()], 0xff);
+            // The bindings point at them: button 4, button 6, G-Shift button 5.
+            let sector = &s.sectors[&1];
+            assert_eq!(&sector[32 + 3 * 4..32 + 4 * 4], &[0x00, 0x02, 0x00, 0x00]);
+            assert_eq!(&sector[32 + 5 * 4..32 + 6 * 4], &[0x00, 0x02, 0x00, first.len() as u8]);
+            assert_eq!(&sector[96 + 4 * 4..96 + 5 * 4], &[0x00, 0x02, 0x00, first.len() as u8]);
+            // Macro sector, profile, directory.
+            assert_eq!(s.sector_writes, 3);
+        }
+
+        let again = dev.load_profiles().unwrap();
+        assert_eq!(again[0].profile.macro_of(false, 5), Some(&copy));
+        assert_eq!(again[0].profile.macro_of(false, 3), Some(&paste));
+        assert_eq!(again[0].profile.macro_of(true, 4), Some(&copy));
+        assert_eq!(again[0].profile.macro_of(false, 0), None);
+
+        // An unrelated change leaves the macro sector alone.
+        let mut dpi_only = again[0].profile.clone();
+        dpi_only.dpi = [800, 1600, 0, 0, 0];
+        dev.apply_profile(&again, 0, &dpi_only).unwrap();
+        assert_eq!(mouse.0.lock().unwrap().sector_writes, 4);
+        let after = dev.load_profiles().unwrap();
+        assert_eq!(after[0].profile.macro_of(false, 5), Some(&copy));
+
+        // Changing one macro rewrites the macro sector and the bindings.
+        let longer = Macro::parse("ctrl+c 50ms ctrl+v", None).unwrap();
+        let mut changed = after[0].profile.clone();
+        changed.set_macro(false, 3, longer.clone());
+        dev.apply_profile(&after, 0, &changed).unwrap();
+        let last = dev.load_profiles().unwrap();
+        assert_eq!(last[0].profile.macro_of(false, 3), Some(&longer));
+        assert_eq!(last[0].profile.macro_of(false, 5), Some(&copy));
+        assert_eq!(last[0].profile.macro_of(true, 4), Some(&copy));
+    }
+
+    #[test]
+    fn macros_are_shared_across_profiles() {
+        let mouse = MockMouse::multi_profile();
+        let mut dev = mouse.device().unwrap();
+        let profiles = dev.load_profiles().unwrap();
+        let hello = Macro::typing("hi", Some(10)).unwrap();
+
+        let mut second = profiles[1].profile.clone();
+        second.set_macro(false, 6, hello.clone());
+        dev.apply_profile(&profiles, 1, &second).unwrap();
+        // Five profiles occupy sectors 1 to 5, so macros start in sector 6.
+        assert!(mouse.0.lock().unwrap().sectors.contains_key(&6));
+
+        let profiles = dev.load_profiles().unwrap();
+        let other = Macro::parse("f5", None).unwrap();
+        let mut first = profiles[0].profile.clone();
+        first.set_macro(false, 7, other.clone());
+        dev.apply_profile(&profiles, 0, &first).unwrap();
+
+        // Adding a macro in profile 1 moved things around; profile 2's
+        // button still finds its macro.
+        let profiles = dev.load_profiles().unwrap();
+        assert_eq!(profiles[0].profile.macro_of(false, 7), Some(&other));
+        assert_eq!(profiles[1].profile.macro_of(false, 6), Some(&hello));
+    }
+
+    #[test]
+    fn unreadable_macro_blocks_rearranging_but_nothing_else() {
+        let mouse = MockMouse::single_profile();
+        let mut dev = mouse.device().unwrap();
+        let profiles = dev.load_profiles().unwrap();
+        let mut edited = profiles[0].profile.clone();
+        edited.set_macro(false, 5, Macro::parse("a", None).unwrap());
+        dev.apply_profile(&profiles, 0, &edited).unwrap();
+
+        // Overwrite the stored macro with a command this library does not
+        // decode (a jump), as other software might have written.
+        {
+            let mut s = mouse.0.lock().unwrap();
+            let mut sector = vec![0xffu8; 255];
+            sector[..4].copy_from_slice(&[0x60, 0x00, 0x03, 0xff]);
+            let crc = profile::crc_ccitt(&sector[..253]);
+            sector[253..].copy_from_slice(&crc.to_be_bytes());
+            s.sectors.insert(2, sector);
+        }
+        let profiles = dev.load_profiles().unwrap();
+        assert!(matches!(profiles[0].profile.buttons[5], Binding::Macro { sector: 2, offset: 0 }));
+        assert_eq!(profiles[0].profile.macro_of(false, 5), None);
+
+        // Other settings can still be changed, and the macro is untouched.
+        let before = mouse.0.lock().unwrap().sectors[&2].clone();
+        let mut dpi_only = profiles[0].profile.clone();
+        dpi_only.dpi = [1000, 0, 0, 0, 0];
+        dpi_only.default_dpi_index = 0;
+        dpi_only.shift_dpi_index = 0;
+        dev.apply_profile(&profiles, 0, &dpi_only).unwrap();
+        assert_eq!(mouse.0.lock().unwrap().sectors[&2], before);
+
+        // Adding a macro elsewhere would mean moving the unreadable one.
+        let profiles = dev.load_profiles().unwrap();
+        let mut more = profiles[0].profile.clone();
+        more.set_macro(false, 4, Macro::parse("b", None).unwrap());
+        assert!(matches!(dev.apply_profile(&profiles, 0, &more), Err(Error::Unsupported(_))));
+        assert_eq!(mouse.0.lock().unwrap().sectors[&2], before);
+
+        // Giving the button a normal action clears the way.
+        let mut cleared = profiles[0].profile.clone();
+        cleared.buttons[5] = "dpi-cycle".parse().unwrap();
+        cleared.set_macro(false, 4, Macro::parse("b", None).unwrap());
+        dev.apply_profile(&profiles, 0, &cleared).unwrap();
+        let profiles = dev.load_profiles().unwrap();
+        assert_eq!(profiles[0].profile.macro_of(false, 4), Some(&Macro::parse("b", None).unwrap()));
+    }
+
+    #[test]
+    fn bad_macros_are_refused_before_anything_is_written() {
+        let mouse = MockMouse::single_profile();
+        let mut dev = mouse.device().unwrap();
+        let profiles = dev.load_profiles().unwrap();
+
+        // A repeating macro with no pause would flood the computer.
+        let mut flood = profiles[0].profile.clone();
+        flood.set_macro(
+            false,
+            5,
+            Macro { events: vec![crate::MacroEvent::KeyDown(4), crate::MacroEvent::KeyUp(4)], end: crate::MacroEnd::RepeatWhileHeld },
+        );
+        assert!(matches!(dev.apply_profile(&profiles, 0, &flood), Err(Error::Invalid(_))));
+
+        // Too long for one sector.
+        let mut long = profiles[0].profile.clone();
+        long.set_macro(false, 5, Macro::typing(&"x".repeat(100), None).unwrap());
+        assert!(matches!(dev.apply_profile(&profiles, 0, &long), Err(Error::Invalid(_))));
+
+        assert_eq!(mouse.0.lock().unwrap().sector_writes, 0);
+        assert_eq!(dev.macro_capacity().unwrap(), (4 * 253, 253));
     }
 
     #[test]

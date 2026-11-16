@@ -3,6 +3,7 @@
 //! Edits are made on a draft copy of one of the mouse's stored profiles and
 //! written to the mouse only when the user presses "Apply to mouse".
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use hidpp::mock::MockMouse;
 use hidpp::models::{self, Support};
 use hidpp::profile::{self, DPI_SLOTS};
 use hidpp::{
-    action, feature, Battery, Binding, Color, Device, DpiSpec, Error, LedEffect, LedZone,
+    action, feature, Battery, Binding, Color, Device, DpiSpec, Error, LedEffect, LedZone, Macro,
     OnboardDescription, OnboardMode, Profile, Special, StoredProfile,
 };
 
@@ -158,6 +159,14 @@ struct Conn {
     leds: Vec<LedUi>,
     /// Editing the G-Shift button layer instead of the normal one.
     gshift_layer: bool,
+    /// What is typed in each macro box, keyed by (G-Shift layer, button).
+    macro_text: HashMap<(bool, usize), String>,
+    /// Why the text in a macro box is not usable, if it is not.
+    macro_errors: HashMap<(bool, usize), String>,
+    /// Pause in milliseconds added between macro steps that have none.
+    macro_gap: u16,
+    /// Longest single macro the mouse can hold, in bytes.
+    macro_room: usize,
 }
 
 impl Conn {
@@ -205,6 +214,7 @@ impl Conn {
         let profiles = dev.load_profiles()?;
         let active = dev.active_profile_index(&profiles)?;
         let draft = profiles[active].profile.clone();
+        let macro_room = dev.macro_capacity()?.1;
         let mut conn = Conn {
             dev,
             name,
@@ -224,6 +234,10 @@ impl Conn {
             draft,
             leds: Vec::new(),
             gshift_layer: false,
+            macro_text: HashMap::new(),
+            macro_errors: HashMap::new(),
+            macro_gap: 20,
+            macro_room,
         };
         conn.sync_led_ui();
         Ok(conn)
@@ -243,8 +257,10 @@ impl Conn {
         Ok(())
     }
 
-    /// Rebuild the lighting controls from the draft profile.
+    /// Rebuild the editing controls after the draft profile was replaced.
     fn sync_led_ui(&mut self) {
+        self.macro_text.clear();
+        self.macro_errors.clear();
         let count = self.zones.len();
         self.leds = (0..count)
             .map(|i| LedUi::from_effect(self.draft.leds[profile::led_display_slot(i, count)]))
@@ -274,7 +290,7 @@ impl Conn {
     }
 
     fn dirty(&self) -> bool {
-        self.draft.to_sector() != self.stored().profile.to_sector()
+        !self.draft.same_settings(&self.stored().profile)
     }
 
     fn dpi_steps(&self) -> Vec<u16> {
@@ -462,6 +478,12 @@ impl App {
                         )));
                     }
                     Profile::parse(&bytes, conn.desc.button_count as usize)
+                });
+                // A backup holds one profile, not its macros; use what is at
+                // those places on the mouse now.
+                let parsed = parsed.and_then(|mut p| {
+                    conn.dev.resolve_profile_macros(&mut p)?;
+                    Ok(p)
                 });
                 match parsed {
                     Ok(p) => {
@@ -933,12 +955,14 @@ enum Kind {
     Function,
     Keyboard,
     Media,
+    Macro,
     Disabled,
     Other,
 }
 
 fn kind_of(b: &Binding) -> Kind {
     match b {
+        Binding::Macro { .. } => Kind::Macro,
         Binding::Mouse(_) if action::to_text(b).is_some() => Kind::Mouse,
         Binding::Special(_) if action::to_text(b).is_some() => Kind::Function,
         Binding::Key { .. } if action::to_text(b).is_some() => Kind::Keyboard,
@@ -954,6 +978,7 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Function => "Mouse function",
         Kind::Keyboard => "Keyboard",
         Kind::Media => "Media",
+        Kind::Macro => "Macro",
         Kind::Disabled => "Disabled",
         Kind::Other => "Other",
     }
@@ -1017,34 +1042,71 @@ fn buttons_ui(ui: &mut egui::Ui, conn: &mut Conn) {
     let key_names = action::key_names();
     let layer = conn.gshift_layer;
     let count = conn.draft.buttons.len();
+    let bindings = if layer { &conn.draft.gshift_buttons } else { &conn.draft.buttons };
+    if bindings.iter().any(|b| matches!(b, Binding::Macro { .. })) {
+        ui.weak(
+            "Macro steps are separated by spaces: a key (a, f5, enter), a combination (ctrl+c), \
+             +shift / -shift to press or release only, mouse:left, media:mute, a pause (50ms), \
+             wait-release. End with repeat (while held) or toggle (until pressed again).",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Pause added between steps");
+            ui.add(egui::DragValue::new(&mut conn.macro_gap).range(0..=1000).suffix(" ms"))
+                .on_hover_text("Applies to steps you type from now on. 0 adds none.");
+        });
+    }
     egui::Grid::new(("buttons", layer))
         .num_columns(3)
         .spacing([16.0, 12.0])
         .show(ui, |ui| {
             for i in 0..count {
                 ui.label(conn.button_label(i));
-                let binding = if layer {
-                    &mut conn.draft.gshift_buttons[i]
+                let current = kind_of(if layer {
+                    &conn.draft.gshift_buttons[i]
                 } else {
-                    &mut conn.draft.buttons[i]
-                };
-                let current = kind_of(binding);
+                    &conn.draft.buttons[i]
+                });
 
                 let mut kind = current;
                 egui::ComboBox::from_id_salt(("kind", layer, i))
                     .selected_text(kind_label(kind))
                     .show_ui(ui, |ui| {
-                        for k in [Kind::Mouse, Kind::Function, Kind::Keyboard, Kind::Media, Kind::Disabled] {
+                        for k in [
+                            Kind::Mouse,
+                            Kind::Function,
+                            Kind::Keyboard,
+                            Kind::Media,
+                            Kind::Macro,
+                            Kind::Disabled,
+                        ] {
                             ui.selectable_value(&mut kind, k, kind_label(k));
                         }
                     });
+                if kind != current && kind == Kind::Macro {
+                    // Start from a one-key macro the user can type over.
+                    if let Ok(m) = Macro::parse("a", None) {
+                        conn.macro_text.insert((layer, i), m.to_string());
+                        conn.macro_errors.remove(&(layer, i));
+                        conn.draft.set_macro(layer, i, m);
+                    }
+                }
+                if kind == Kind::Macro {
+                    macro_editor(ui, conn, layer, i);
+                    ui.end_row();
+                    continue;
+                }
+                let binding = if layer {
+                    &mut conn.draft.gshift_buttons[i]
+                } else {
+                    &mut conn.draft.buttons[i]
+                };
                 if kind != current {
                     *binding = match kind {
                         Kind::Mouse => Binding::Mouse(0x0001),
                         Kind::Function => Binding::Special(Special::DpiCycle),
                         Kind::Keyboard => Binding::Key { modifiers: 0, code: 0x04 },
                         Kind::Media => Binding::Consumer(0x00cd),
-                        Kind::Disabled | Kind::Other => Binding::Disabled,
+                        Kind::Macro | Kind::Disabled | Kind::Other => Binding::Disabled,
                     };
                 }
 
@@ -1053,6 +1115,7 @@ fn buttons_ui(ui: &mut egui::Ui, conn: &mut Conn) {
                     Kind::Function => name_combo(ui, ("function", layer, i), binding, &functions, ""),
                     Kind::Media => name_combo(ui, ("media", layer, i), binding, &action::media_names(), "media:"),
                     Kind::Keyboard => keyboard_editor(ui, (layer, i), binding, &key_names),
+                    Kind::Macro => {}
                     Kind::Disabled => {
                         ui.weak("Does nothing");
                     }
@@ -1063,6 +1126,66 @@ fn buttons_ui(ui: &mut egui::Ui, conn: &mut Conn) {
                 ui.end_row();
             }
         });
+}
+
+/// The steps of one button's macro as editable text.
+fn macro_editor(ui: &mut egui::Ui, conn: &mut Conn, layer: bool, index: usize) {
+    let key = (layer, index);
+    if !conn.macro_text.contains_key(&key) {
+        let text = conn
+            .draft
+            .macro_of(layer, index)
+            .map(|m| m.to_string())
+            .unwrap_or_default();
+        conn.macro_text.insert(key, text);
+    }
+    ui.vertical(|ui| {
+        let Some(buffer) = conn.macro_text.get_mut(&key) else { return };
+        let response = ui.add(
+            egui::TextEdit::singleline(buffer)
+                .desired_width(360.0)
+                .hint_text("ctrl+c 50ms ctrl+v"),
+        );
+        if response.changed() {
+            let gap = (conn.macro_gap > 0).then_some(conn.macro_gap);
+            match Macro::parse(buffer, gap) {
+                Ok(m) if m.encoded_len() > conn.macro_room => {
+                    conn.macro_errors.insert(
+                        key,
+                        format!(
+                            "Too long: {} bytes, and one macro can be at most {}.",
+                            m.encoded_len(),
+                            conn.macro_room
+                        ),
+                    );
+                }
+                Ok(m) => {
+                    conn.draft.set_macro(layer, index, m);
+                    conn.macro_errors.remove(&key);
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    let text = text.strip_prefix("invalid value: ").unwrap_or(&text).to_string();
+                    conn.macro_errors.insert(key, text);
+                }
+            }
+        }
+        if let Some(problem) = conn.macro_errors.get(&key) {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
+        } else {
+            match conn.draft.macro_of(layer, index) {
+                Some(m) => {
+                    ui.weak(format!("{} events, {} bytes", m.events.len(), m.encoded_len()));
+                }
+                None => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "The stored macro is in a form this software cannot read. Type new steps to replace it.",
+                    );
+                }
+            }
+        }
+    });
 }
 
 /// A drop-down over named actions; `prefix` is what the action parser needs
