@@ -235,6 +235,13 @@ enum ModeArg {
 }
 
 fn main() -> ExitCode {
+    // Let `gctl ... | head` end quietly instead of panicking when the reader
+    // closes the pipe.
+    // SAFETY: restoring the default action for SIGPIPE before any other
+    // thread exists.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -396,6 +403,10 @@ fn info(dev: &mut Device) -> AnyResult<()> {
     println!("Protocol:    HID++ {}.{}", dev.protocol.0, dev.protocol.1);
     if dev.has_feature(feature::FIRMWARE_INFO) {
         for fw in dev.firmware()? {
+            // Some mice list placeholder entries with no name or version.
+            if fw.name.is_empty() {
+                continue;
+            }
             let kind = match fw.kind {
                 0 => "Firmware",
                 1 => "Bootloader",

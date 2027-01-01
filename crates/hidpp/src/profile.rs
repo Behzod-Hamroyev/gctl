@@ -366,13 +366,21 @@ impl Profile {
         for (i, dpi) in self.dpi.iter().enumerate() {
             out[OFF_DPI + i * 2..OFF_DPI + i * 2 + 2].copy_from_slice(&dpi.to_le_bytes());
         }
-        for (i, b) in self.buttons.iter().enumerate() {
-            let at = OFF_BUTTONS + i * 4;
-            out[at..at + 4].copy_from_slice(&b.to_bytes());
-        }
-        for (i, b) in self.gshift_buttons.iter().enumerate() {
-            let at = OFF_GSHIFT_BUTTONS + i * 4;
-            out[at..at + 4].copy_from_slice(&b.to_bytes());
+        // A button's bytes are only rewritten when its action changed.
+        // Mice differ in how they pad an action (the G102 stores "DPI cycle"
+        // as 90 05 ff ff, the G304 as 90 05 00 00), and an untouched button
+        // must go back exactly as it was read.
+        for (base, bindings) in [
+            (OFF_BUTTONS, &self.buttons),
+            (OFF_GSHIFT_BUTTONS, &self.gshift_buttons),
+        ] {
+            for (i, b) in bindings.iter().enumerate() {
+                let at = base + i * 4;
+                let stored = Binding::from_bytes([out[at], out[at + 1], out[at + 2], out[at + 3]]);
+                if stored != *b {
+                    out[at..at + 4].copy_from_slice(&b.to_bytes());
+                }
+            }
         }
         let body_end = out.len() - 2;
         if self.clear_animation && OFF_CUSTOM_ANIMATION < body_end {
@@ -587,6 +595,65 @@ mod tests {
         // An unchanged profile must serialise byte for byte, including the
         // leftover period bytes inside the 'off' LED entries.
         assert_eq!(p.to_sector(), p.raw());
+    }
+
+    /// The profile read from a real G102 LIGHTSYNC (046d:c092), factory
+    /// contents: it pads "DPI cycle" with ff ff and stores a colour-wave
+    /// lighting effect this library does not model.
+    fn g102_sector() -> Vec<u8> {
+        let mut s = vec![0xffu8; 255];
+        s[..13].copy_from_slice(&[1, 1, 0, 0x90, 0x01, 0x20, 0x03, 0x40, 0x06, 0x80, 0x0c, 0, 0]);
+        s[0x11] = 0;
+        s[0x20..0x38].copy_from_slice(&[
+            0x80, 0x01, 0x00, 0x01, 0x80, 0x01, 0x00, 0x02, 0x80, 0x01, 0x00, 0x04, 0x80, 0x01,
+            0x00, 0x08, 0x80, 0x01, 0x00, 0x10, 0x90, 0x05, 0xff, 0xff,
+        ]);
+        let led = [0x04, 0, 0, 0, 0, 0, 0, 0x40, 0x01, 0x00, 0x1f];
+        s[0xd0..0xdb].copy_from_slice(&led);
+        s[0xdb..0xe6].copy_from_slice(&led);
+        s[0xe6] = 0x00;
+        s[253] = 0x24;
+        s[254] = 0x70;
+        s
+    }
+
+    #[test]
+    fn real_g102_profile_round_trips_byte_for_byte() {
+        let sector = g102_sector();
+        let p = Profile::parse(&sector, 6).unwrap();
+        assert!(p.crc_ok, "checksum read from the real mouse is 0x2470");
+        assert_eq!(p.dpi, [400, 800, 1600, 3200, 0]);
+        assert_eq!(p.buttons[5], Binding::Special(Special::DpiCycle));
+        assert_eq!(p.leds, [None, None]);
+        // Untouched, it serialises exactly as read, padding included.
+        assert_eq!(p.to_sector(), sector);
+
+        // Changing one button leaves the others' bytes alone.
+        let mut edited = p.clone();
+        edited.buttons[3] = Binding::Key { modifiers: 1, code: 6 };
+        let out = edited.to_sector();
+        assert_eq!(&out[0x2c..0x30], &[0x80, 0x02, 0x01, 0x06]);
+        assert_eq!(&out[0x34..0x38], &[0x90, 0x05, 0xff, 0xff]);
+        assert_eq!(out[0xd0..0xe7], sector[0xd0..0xe7]);
+        assert!(sector_crc_ok(&out));
+
+        // Setting the same action again is not a change.
+        let mut same = p.clone();
+        same.buttons[5] = Binding::Special(Special::DpiCycle);
+        assert_eq!(same.to_sector(), sector);
+    }
+
+    #[test]
+    fn directory_entry_padding_varies_between_mice() {
+        // G304: 00 01 01 00; G102: 00 01 01 ff. Both mean "sector 1, enabled".
+        for pad in [0x00u8, 0xff] {
+            let mut sector = vec![0xffu8; 255];
+            sector[..4].copy_from_slice(&[0x00, 0x01, 0x01, pad]);
+            assert_eq!(
+                parse_directory(&sector),
+                vec![DirectoryEntry { sector: 1, enabled: true }]
+            );
+        }
     }
 
     #[test]

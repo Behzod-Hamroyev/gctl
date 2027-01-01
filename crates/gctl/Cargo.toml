@@ -10,3 +10,4 @@ repository.workspace = true
 [dependencies]
 hidpp = { path = "../hidpp" }
 clap = { version = "4", features = ["derive"] }
+libc = "0.2"

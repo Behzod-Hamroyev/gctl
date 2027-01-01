@@ -415,7 +415,9 @@ impl Device {
         let mut out = Vec::new();
         for entity in 0..count {
             let r = self.call(feature::FIRMWARE_INFO, 1, &[entity])?;
-            let prefix = String::from_utf8_lossy(&r[1..4]).trim().to_string();
+            let prefix = String::from_utf8_lossy(&r[1..4])
+                .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                .to_string();
             // Version number, revision and build are BCD.
             let version = format!("{:x}.{:02x}.B{:02x}{:02x}", r[4], r[5], r[6], r[7]);
             out.push(FirmwareEntity {
@@ -1093,8 +1095,20 @@ impl Device {
 
         let entries: Vec<(u16, bool)> = wanted.iter().map(|p| (p.user_sector(), p.enabled)).collect();
         let directory = profile::build_directory(&entries, desc.sector_size as usize);
-        let existing = self.read_sector(0x0000, desc.sector_size);
-        if !matches!(&existing, Ok(bytes) if *bytes == directory) {
+        // Compare what the directory says, not its bytes: mice pad the
+        // entries differently, and a directory that already lists the right
+        // sectors should be left alone.
+        let up_to_date = match self.read_sector(0x0000, desc.sector_size) {
+            Ok(bytes) if profile::sector_crc_ok(&bytes) => {
+                let listed: Vec<(u16, bool)> = profile::parse_directory(&bytes)
+                    .iter()
+                    .map(|e| (e.sector, e.enabled))
+                    .collect();
+                listed == entries
+            }
+            _ => false,
+        };
+        if !up_to_date {
             self.write_sector(&desc, 0x0000, &directory)?;
         }
         Ok(())
