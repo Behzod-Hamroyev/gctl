@@ -72,6 +72,8 @@ enum Action {
     Select(usize),
     /// Make the mouse use the profile being edited.
     UseSelected,
+    /// Turn the power-on animation on or off.
+    SetStartupEffect(bool),
     SetEnabled(bool),
 }
 
@@ -166,6 +168,9 @@ struct Conn {
     /// Whether the report rate inside a stored profile can be edited.
     rate_editable: bool,
     zones: Vec<LedZone>,
+    /// Whether the power-on animation plays; `None` if the mouse has no
+    /// such setting.
+    startup_effect: Option<bool>,
     profiles: Vec<StoredProfile>,
     /// Profile the mouse is using.
     active: usize,
@@ -227,6 +232,7 @@ impl Conn {
             Vec::new()
         };
         let zones = dev.led_zones()?;
+        let startup_effect = dev.startup_effect()?;
         let profiles = dev.load_profiles()?;
         let active = dev.active_profile_index(&profiles)?;
         let draft = profiles[active].profile.clone();
@@ -244,6 +250,7 @@ impl Conn {
             rates_hz,
             rate_editable,
             zones,
+            startup_effect,
             profiles,
             active,
             selected: active,
@@ -561,6 +568,23 @@ impl App {
                     conn.draft = conn.stored().profile.clone();
                     conn.sync_led_ui();
                     self.status = None;
+                }
+            }
+            Action::SetStartupEffect(on) => {
+                let result = conn
+                    .dev
+                    .set_startup_effect(on)
+                    .and_then(|_| conn.dev.startup_effect());
+                match result {
+                    Ok(state) => {
+                        conn.startup_effect = state;
+                        self.ok(if on {
+                            "The startup animation is on."
+                        } else {
+                            "The startup animation is off."
+                        });
+                    }
+                    Err(e) => self.fail("Could not change the startup animation", e),
                 }
             }
             Action::UseSelected => {
@@ -1350,6 +1374,18 @@ fn lighting_ui(ui: &mut egui::Ui, conn: &mut Conn, action: &mut Option<Action>) 
     }
     if conn.leds != before {
         *action = Some(Action::PreviewLed);
+    }
+    if let Some(mut on) = conn.startup_effect {
+        ui.separator();
+        let check = ui
+            .checkbox(&mut on, "Play the startup animation when the mouse powers on")
+            .on_hover_text(
+                "When off, the mouse goes straight to the lighting above. \
+                 This is saved to the mouse immediately.",
+            );
+        if check.changed() {
+            *action = Some(Action::SetStartupEffect(on));
+        }
     }
 }
 

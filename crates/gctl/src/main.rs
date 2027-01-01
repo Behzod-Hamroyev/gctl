@@ -44,6 +44,11 @@ enum Command {
         #[command(flatten)]
         args: LedArgs,
     },
+    /// Show or change whether the mouse plays its startup animation when
+    /// it powers on (the mouse remembers this)
+    StartupEffect {
+        state: Option<OnOff>,
+    },
     /// Show or change whether the mouse runs from its onboard memory
     Mode {
         mode: Option<ModeArg>,
@@ -243,6 +248,12 @@ enum DebugCommand {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum ModeArg {
     Onboard,
     Host,
@@ -281,6 +292,7 @@ fn run(cli: Cli) -> AnyResult<()> {
         Command::Dpi { value } => dpi(&mut dev, value),
         Command::Rate { hz } => rate(&mut dev, hz, selected),
         Command::Led { args } => led_cmd(&mut dev, &args),
+        Command::StartupEffect { state } => startup_cmd(&mut dev, state),
         Command::Mode { mode } => mode_cmd(&mut dev, mode),
         Command::Profile { command } => match command.unwrap_or(ProfileCommand::Show { raw: false }) {
             ProfileCommand::Show { raw } => profile_show(&mut dev, selected, raw),
@@ -538,6 +550,21 @@ fn led_cmd(dev: &mut Device, args: &LedArgs) -> AnyResult<()> {
             zone.location_name(),
             supported.join(", ")
         );
+    }
+    Ok(())
+}
+
+fn startup_cmd(dev: &mut Device, state: Option<OnOff>) -> AnyResult<()> {
+    if dev.startup_effect()?.is_none() {
+        return Err("this mouse has no startup animation setting".into());
+    }
+    if let Some(state) = state {
+        dev.set_startup_effect(matches!(state, OnOff::On))?;
+    }
+    match dev.startup_effect()? {
+        Some(true) => println!("on (the mouse plays its startup animation when it powers on)"),
+        Some(false) => println!("off (the mouse goes straight to its stored lighting)"),
+        None => println!("unknown"),
     }
     Ok(())
 }

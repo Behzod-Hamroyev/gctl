@@ -22,12 +22,13 @@ about.
   reading settings, DPI, report rate, button remapping, lighting (live and
   stored), and profile backup and restore.
 - **Confirmed on a real Logitech G102 LIGHTSYNC** (current revision): reading
-  settings, live DPI, storing report rate and DPI steps, storing a macro and
-  reading it back, and restoring the original profile byte for byte.
-- **Not yet confirmed on real hardware:** macro playback, the G-Shift layer,
-  lighting on the G102 (it uses the RGB-effects feature), mice with several
-  profiles or several lights, and every other model. These are checked only
-  against simulated mice.
+  settings, live DPI, storing report rate and DPI steps, macros (stored and
+  played back), lighting (live and stored, surviving a replug), and restoring
+  the original profile byte for byte.
+- **Not yet confirmed on real hardware:** mouse-button, media and repeating
+  macro steps, the G-Shift layer, mice with several profiles or several
+  lights, and every other model. These are checked only against simulated
+  mice.
 
 Every write is read back and verified, and the previous profile is saved
 first (see [Safety](#safety)). If you try a model that is not marked as
@@ -51,9 +52,11 @@ worked.
 
 ## Supported mice
 
-**Tested on real hardware:** Logitech G304 / G305 Lightspeed.
+**Tested on real hardware:** Logitech G304 / G305 Lightspeed and G102
+LIGHTSYNC.
 
-**Expected to work, not yet tested on real hardware:** G102/G203, G303, G402,
+**Expected to work, not yet tested on real hardware:** other G102/G203
+versions, G303, G402,
 G403 (wired, wireless, Hero), G502 (Proteus Core/Spectrum, Hero, Lightspeed,
 X, X Lightspeed, X Plus), G603, G604, G703 (and Hero), G705, G900, G903 (and
 Hero), G Pro (wired and wireless), G Pro X Superlight, MX518.
@@ -138,6 +141,10 @@ gctl profile macro 6                               # show it
 # Immediate, not stored
 gctl dpi 1250
 gctl led breathing blue --period 2000
+gctl led stored                 # back to the saved lighting
+
+# Skip the animation some mice play when they power on
+gctl startup-effect off
 ```
 
 Every command has `--help`.

@@ -47,6 +47,8 @@ pub struct State {
     pub zones: Vec<(u16, Vec<u16>)>,
     /// Per zone: the effect slot and parameters last set.
     pub led_state: Vec<(u8, [u8; 10])>,
+    /// Startup-animation setting: 1 = on, 2 = off, then six colour bytes.
+    pub startup_effect: [u8; 7],
     /// Whether software has taken control of the lights (RGB effects).
     pub led_software_control: bool,
     /// Refuse to read sector 0 until it has been written (as the G305 does).
@@ -111,6 +113,7 @@ impl MockMouse {
             zones: Vec::new(),
             led_state: Vec::new(),
             led_software_control: false,
+            startup_effect: [1, 0x3f, 0, 0, 0, 0, 0],
             directory_unreadable_when_empty: false,
             sector_writes: 0,
             pending_write: None,
@@ -454,6 +457,16 @@ impl State {
                 // takes hold once software control has been taken.
                 1 if self.led_software_control => self.set_led(p),
                 1 => payload(&[]),
+                // Non-volatile settings; only the startup animation (0x0001).
+                3 if (p[1], p[2]) != (0x00, 0x01) => Err(ERR_INVALID_ARGUMENT),
+                3 => {
+                    if p[0] == 0x01 {
+                        self.startup_effect.copy_from_slice(&p[3..10]);
+                    }
+                    let mut reply = vec![0x00, 0x00, 0x01];
+                    reply.extend_from_slice(&self.startup_effect);
+                    payload(&reply)
+                }
                 5 => {
                     if p[0] == 0x01 {
                         self.led_software_control = p[1] != 0;
@@ -1012,6 +1025,23 @@ mod tests {
 
         assert_eq!(mouse.0.lock().unwrap().sector_writes, 0);
         assert_eq!(dev.macro_capacity().unwrap(), (4 * 253, 253));
+    }
+
+    #[test]
+    fn startup_animation_can_be_switched() {
+        let mouse = MockMouse::extended();
+        let mut dev = mouse.device().unwrap();
+        assert_eq!(dev.startup_effect().unwrap(), Some(true));
+        dev.set_startup_effect(false).unwrap();
+        assert_eq!(dev.startup_effect().unwrap(), Some(false));
+        // Only the on/off byte changed; the colours were kept.
+        assert_eq!(mouse.0.lock().unwrap().startup_effect, [2, 0x3f, 0, 0, 0, 0, 0]);
+        dev.set_startup_effect(true).unwrap();
+        assert_eq!(mouse.0.lock().unwrap().startup_effect, [1, 0x3f, 0, 0, 0, 0, 0]);
+
+        // A mouse without the RGB-effects feature has no such setting.
+        let mut other = MockMouse::single_profile().device().unwrap();
+        assert_eq!(other.startup_effect().unwrap(), None);
     }
 
     #[test]

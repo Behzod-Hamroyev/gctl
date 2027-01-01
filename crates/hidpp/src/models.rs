@@ -25,7 +25,8 @@ pub enum Support {
 
 pub const MODELS: &[Model] = &[
     Model { name: "G304 / G305 Lightspeed", pids: &[0x4074], tested: true },
-    Model { name: "G102 / G203", pids: &[0xc084, 0xc092, 0xc09d], tested: false },
+    Model { name: "G102 LIGHTSYNC", pids: &[0xc092], tested: true },
+    Model { name: "G102 / G203", pids: &[0xc084, 0xc09d], tested: false },
     Model { name: "G303", pids: &[0xc080], tested: false },
     Model { name: "G303 Shroud Edition", pids: &[0xc097], tested: false },
     Model { name: "G402", pids: &[0xc07e], tested: false },
@@ -81,6 +82,7 @@ mod tests {
     #[test]
     fn support_levels() {
         assert_eq!(support(0x4074), Support::Tested);
+        assert_eq!(support(0xc092), Support::Tested);
         assert_eq!(support(0xc08b), Support::Untested);
         assert_eq!(support(0x1234), Support::Unknown);
     }

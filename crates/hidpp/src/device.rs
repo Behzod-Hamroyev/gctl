@@ -94,6 +94,8 @@ const EXTENDED_RATES_HZ: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
 /// effect engine, and give it back.
 const RGB_TAKE_CONTROL: [u8; 3] = [0x01, 0x03, 0x07];
 const RGB_RELEASE_CONTROL: [u8; 3] = [0x01, 0x00, 0x00];
+/// RGB effects non-volatile setting: the animation played at power-on.
+const RGB_NV_STARTUP: u16 = 0x0001;
 /// Product ID of the G304/G305, the one model whose undocumented LED
 /// read-back call has been confirmed.
 const PID_G304: u16 = 0x4074;
@@ -697,6 +699,45 @@ impl Device {
             }
             params[12] = 0x01;
             self.call(feature::RGB_EFFECTS, 1, &params)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the mouse plays its startup animation when it powers on,
+    /// before showing the profile's lighting. `None` when the mouse has no
+    /// such setting.
+    pub fn startup_effect(&mut self) -> Result<Option<bool>> {
+        if !self.has_feature(feature::RGB_EFFECTS) {
+            return Ok(None);
+        }
+        let [hi, lo] = RGB_NV_STARTUP.to_be_bytes();
+        match self.call(feature::RGB_EFFECTS, 3, &[0x00, hi, lo]) {
+            // 1 = on, 2 = off.
+            Ok(r) => Ok(match r[3] {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            }),
+            // A mouse without this setting refuses the question.
+            Err(Error::Hidpp20(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Turn the startup animation on or off. The mouse remembers this.
+    pub fn set_startup_effect(&mut self, on: bool) -> Result<()> {
+        let [hi, lo] = RGB_NV_STARTUP.to_be_bytes();
+        let current = self.call(feature::RGB_EFFECTS, 3, &[0x00, hi, lo])?;
+        // Keep the rest of the setting (the animation's colours) as it is.
+        let mut request = [0u8; 10];
+        request[0] = 0x01;
+        request[1] = hi;
+        request[2] = lo;
+        request[3] = if on { 1 } else { 2 };
+        request[4..10].copy_from_slice(&current[4..10]);
+        self.call(feature::RGB_EFFECTS, 3, &request)?;
+        if self.startup_effect()? != Some(on) {
+            return Err(Error::Protocol("the mouse did not keep the startup setting".into()));
         }
         Ok(())
     }
