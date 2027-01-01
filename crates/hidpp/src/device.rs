@@ -90,6 +90,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(700);
 pub const ROM_PROFILE_SECTOR: u16 = 0x0101;
 /// Hz for each index of the extended report-rate feature (0x8061).
 const EXTENDED_RATES_HZ: [u32; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
+/// RGB effects (0x8071) "manage software control": take control of the
+/// effect engine, and give it back.
+const RGB_TAKE_CONTROL: [u8; 3] = [0x01, 0x03, 0x07];
+const RGB_RELEASE_CONTROL: [u8; 3] = [0x01, 0x00, 0x00];
 /// Product ID of the G304/G305, the one model whose undocumented LED
 /// read-back call has been confirmed.
 const PID_G304: u16 = 0x4074;
@@ -683,9 +687,26 @@ impl Device {
         if self.has_feature(feature::COLOR_LED_EFFECTS) {
             self.call(feature::COLOR_LED_EFFECTS, 3, &params)?;
         } else {
-            // The trailing byte asks the mouse to keep the effect.
+            // Confirmed on a G102 LIGHTSYNC: the mouse accepts an effect but
+            // shows nothing unless software has taken control of the lights
+            // first. Control stays taken until `release_leds` or a replug.
+            self.call(feature::RGB_EFFECTS, 5, &RGB_TAKE_CONTROL)?;
+            if matches!(effect, LedEffect::Fixed { .. }) {
+                // "No ramp": switch straight to the colour.
+                params[5] = 0x02;
+            }
             params[12] = 0x01;
             self.call(feature::RGB_EFFECTS, 1, &params)?;
+        }
+        Ok(())
+    }
+
+    /// Hand the lights back to the mouse, which then shows the stored
+    /// profile's lighting again. Only mice with the RGB-effects feature
+    /// have this notion; on others this does nothing.
+    pub fn release_leds(&mut self) -> Result<()> {
+        if self.has_feature(feature::RGB_EFFECTS) {
+            self.call(feature::RGB_EFFECTS, 5, &RGB_RELEASE_CONTROL)?;
         }
         Ok(())
     }

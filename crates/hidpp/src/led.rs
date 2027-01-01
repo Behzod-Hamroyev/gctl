@@ -11,6 +11,7 @@ pub const PARAM_LEN: usize = 10;
 pub const EFFECT_OFF: u16 = 0x0000;
 pub const EFFECT_FIXED: u16 = 0x0001;
 pub const EFFECT_CYCLE: u16 = 0x0003;
+pub const EFFECT_WAVE: u16 = 0x0004;
 pub const EFFECT_BREATHING: u16 = 0x000a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,9 @@ pub enum LedEffect {
     Fixed { color: Color },
     /// Cycle through the colour wheel; one full turn takes `period_ms`.
     Cycle { period_ms: u16, brightness: u8 },
+    /// A rainbow that travels across the lights; one pass takes
+    /// `period_ms`. `direction` is the mouse's own code for which way.
+    Wave { period_ms: u16, direction: u8, brightness: u8 },
     /// Fade one colour in and out; one breath takes `period_ms`.
     Breathing { color: Color, period_ms: u16, brightness: u8 },
 }
@@ -81,6 +85,7 @@ impl LedEffect {
             LedEffect::Off => EFFECT_OFF,
             LedEffect::Fixed { .. } => EFFECT_FIXED,
             LedEffect::Cycle { .. } => EFFECT_CYCLE,
+            LedEffect::Wave { .. } => EFFECT_WAVE,
             LedEffect::Breathing { .. } => EFFECT_BREATHING,
         }
     }
@@ -95,6 +100,14 @@ impl LedEffect {
             LedEffect::Cycle { period_ms, brightness } => {
                 p[5..7].copy_from_slice(&period_ms.to_be_bytes());
                 p[7] = brightness;
+            }
+            LedEffect::Wave { period_ms, direction, brightness } => {
+                // The period is split: low byte first, high byte last.
+                let [hi, lo] = period_ms.to_be_bytes();
+                p[6] = lo;
+                p[7] = direction;
+                p[8] = brightness;
+                p[9] = hi;
             }
             LedEffect::Breathing { color, period_ms, brightness } => {
                 p[..3].copy_from_slice(&[color.r, color.g, color.b]);
@@ -121,6 +134,11 @@ impl LedEffect {
                 period_ms: u16::from_be_bytes([p[5], p[6]]),
                 brightness: brightness(p[7]),
             }),
+            EFFECT_WAVE => Some(LedEffect::Wave {
+                period_ms: u16::from_be_bytes([p[9], p[6]]),
+                direction: p[7],
+                brightness: brightness(p[8]),
+            }),
             EFFECT_BREATHING => Some(LedEffect::Breathing {
                 color,
                 period_ms: u16::from_be_bytes([p[3], p[4]]),
@@ -139,6 +157,9 @@ impl fmt::Display for LedEffect {
             LedEffect::Cycle { period_ms, brightness } => {
                 write!(f, "colour cycle, {period_ms} ms per turn, brightness {brightness}%")
             }
+            LedEffect::Wave { period_ms, brightness, .. } => {
+                write!(f, "colour wave, {period_ms} ms per pass, brightness {brightness}%")
+            }
             LedEffect::Breathing { color, period_ms, brightness } => {
                 write!(f, "breathing {color}, {period_ms} ms per breath, brightness {brightness}%")
             }
@@ -152,6 +173,7 @@ pub fn effect_name(id: u16) -> &'static str {
         EFFECT_FIXED => "fixed",
         0x0002 => "pulse",
         EFFECT_CYCLE => "cycle",
+        EFFECT_WAVE => "wave",
         0x0008 => "boot",
         0x0009 => "demo",
         EFFECT_BREATHING => "breathing",
@@ -163,6 +185,17 @@ pub fn effect_name(id: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_matches_the_g102_factory_profile() {
+        // LED entry read from a real G102 LIGHTSYNC: effect 04, then these.
+        let stored = [0, 0, 0, 0, 0, 0, 0x40, 0x01, 0x00, 0x1f];
+        let effect = LedEffect::from_parts(EFFECT_WAVE, &stored).unwrap();
+        assert_eq!(effect, LedEffect::Wave { period_ms: 8000, direction: 1, brightness: 100 });
+        // A changed wave keeps the same layout.
+        let p = LedEffect::Wave { period_ms: 3000, direction: 1, brightness: 50 }.params();
+        assert_eq!(p, [0, 0, 0, 0, 0, 0, 0xb8, 0x01, 50, 0x0b]);
+    }
 
     #[test]
     fn colours_parse() {
@@ -180,6 +213,7 @@ mod tests {
             LedEffect::Off,
             LedEffect::Fixed { color: c },
             LedEffect::Cycle { period_ms: 8000, brightness: 100 },
+            LedEffect::Wave { period_ms: 8000, direction: 1, brightness: 100 },
             LedEffect::Breathing { color: c, period_ms: 3000, brightness: 60 },
         ] {
             assert_eq!(LedEffect::from_parts(e.id(), &e.params()), Some(e));

@@ -383,7 +383,12 @@ impl Profile {
             }
         }
         let body_end = out.len() - 2;
-        if self.clear_animation && OFF_CUSTOM_ANIMATION < body_end {
+        // Only where an animation is actually selected: 0xff (unused, as on
+        // the G102) and 0x00 are left as they are.
+        if self.clear_animation
+            && OFF_CUSTOM_ANIMATION < body_end
+            && !matches!(out[OFF_CUSTOM_ANIMATION], 0x00 | 0xff)
+        {
             out[OFF_CUSTOM_ANIMATION] = 0x00;
         }
         if Self::has_led_block(out.len()) {
@@ -624,7 +629,8 @@ mod tests {
         assert!(p.crc_ok, "checksum read from the real mouse is 0x2470");
         assert_eq!(p.dpi, [400, 800, 1600, 3200, 0]);
         assert_eq!(p.buttons[5], Binding::Special(Special::DpiCycle));
-        assert_eq!(p.leds, [None, None]);
+        let wave = LedEffect::Wave { period_ms: 8000, direction: 1, brightness: 100 };
+        assert_eq!(p.leds, [Some(wave), Some(wave)]);
         // Untouched, it serialises exactly as read, padding included.
         assert_eq!(p.to_sector(), sector);
 

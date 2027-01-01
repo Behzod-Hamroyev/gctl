@@ -47,6 +47,8 @@ pub struct State {
     pub zones: Vec<(u16, Vec<u16>)>,
     /// Per zone: the effect slot and parameters last set.
     pub led_state: Vec<(u8, [u8; 10])>,
+    /// Whether software has taken control of the lights (RGB effects).
+    pub led_software_control: bool,
     /// Refuse to read sector 0 until it has been written (as the G305 does).
     pub directory_unreadable_when_empty: bool,
     /// Number of whole sectors written so far.
@@ -108,6 +110,7 @@ impl MockMouse {
             rate_index: 3,
             zones: Vec::new(),
             led_state: Vec::new(),
+            led_software_control: false,
             directory_unreadable_when_empty: false,
             sector_writes: 0,
             pending_write: None,
@@ -447,7 +450,16 @@ impl State {
                         }
                     }
                 },
-                1 => self.set_led(p),
+                // Like the G102: an effect is accepted either way, but only
+                // takes hold once software control has been taken.
+                1 if self.led_software_control => self.set_led(p),
+                1 => payload(&[]),
+                5 => {
+                    if p[0] == 0x01 {
+                        self.led_software_control = p[1] != 0;
+                    }
+                    payload(&[self.led_software_control as u8 * 3])
+                }
                 _ => Err(ERR_INVALID_FUNCTION),
             },
             feature::ONBOARD_PROFILES => self.onboard(function, p),
@@ -821,8 +833,15 @@ mod tests {
         assert_eq!(zones[0].effects, vec![0x0000, 0x0001, 0x0003, 0x000a]);
         let green = LedEffect::Fixed { color: Color { r: 0, g: 255, b: 0 } };
         dev.set_led(&zones[0], &green).unwrap();
-        assert_eq!(mouse.0.lock().unwrap().led_state[0], (1, [0, 255, 0, 0, 0, 0, 0, 0, 0, 0]));
+        {
+            let s = mouse.0.lock().unwrap();
+            // Control was taken first, and a fixed colour carries "no ramp".
+            assert!(s.led_software_control);
+            assert_eq!(s.led_state[0], (1, [0, 255, 0, 2, 0, 0, 0, 0, 0, 0]));
+        }
         assert_eq!(dev.led(&zones[0]).unwrap(), None);
+        dev.release_leds().unwrap();
+        assert!(!mouse.0.lock().unwrap().led_software_control);
 
         // Storing a profile works even though the stored rate cannot be
         // checked on this kind of mouse.
@@ -832,8 +851,8 @@ mod tests {
         edited.leds = [Some(green), Some(green)];
         dev.apply_profile(&profiles, 0, &edited).unwrap();
         let s = mouse.0.lock().unwrap();
-        // Writing lights on an RGB-effects mouse clears the custom animation.
-        assert_eq!(s.sectors[&1][252], 0x00);
+        // No custom animation was selected (0xff), so that byte is left alone.
+        assert_eq!(s.sectors[&1][252], 0xff);
     }
 
     #[test]

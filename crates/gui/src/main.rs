@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use hidpp::device::{describe_dpi_list, ROM_PROFILE_SECTOR};
-use hidpp::led::{EFFECT_BREATHING, EFFECT_CYCLE, EFFECT_FIXED, EFFECT_OFF};
+use hidpp::led::{EFFECT_BREATHING, EFFECT_CYCLE, EFFECT_FIXED, EFFECT_OFF, EFFECT_WAVE};
 use hidpp::mock::MockMouse;
 use hidpp::models::{self, Support};
 use hidpp::profile::{self, DPI_SLOTS};
@@ -82,6 +82,9 @@ struct LedUi {
     effect: u16,
     color: [u8; 3],
     cycle_ms: u16,
+    wave_ms: u16,
+    /// The mouse's own code for which way a wave travels; kept as read.
+    wave_direction: u8,
     breath_ms: u16,
     brightness: u8,
 }
@@ -92,6 +95,8 @@ impl LedUi {
             effect: EFFECT_OFF,
             color: [0, 160, 255],
             cycle_ms: 8000,
+            wave_ms: 8000,
+            wave_direction: 1,
             breath_ms: 3000,
             brightness: 100,
         };
@@ -103,6 +108,12 @@ impl LedUi {
             Some(LedEffect::Cycle { period_ms, brightness }) => {
                 ui.effect = EFFECT_CYCLE;
                 ui.cycle_ms = period_ms;
+                ui.brightness = brightness.clamp(1, 100);
+            }
+            Some(LedEffect::Wave { period_ms, direction, brightness }) => {
+                ui.effect = EFFECT_WAVE;
+                ui.wave_ms = period_ms;
+                ui.wave_direction = direction;
                 ui.brightness = brightness.clamp(1, 100);
             }
             Some(LedEffect::Breathing { color, period_ms, brightness }) => {
@@ -122,6 +133,11 @@ impl LedUi {
             EFFECT_FIXED => LedEffect::Fixed { color },
             EFFECT_CYCLE => LedEffect::Cycle {
                 period_ms: self.cycle_ms,
+                brightness: self.brightness,
+            },
+            EFFECT_WAVE => LedEffect::Wave {
+                period_ms: self.wave_ms,
+                direction: self.wave_direction,
                 brightness: self.brightness,
             },
             EFFECT_BREATHING => LedEffect::Breathing {
@@ -436,9 +452,12 @@ impl App {
         let Some(conn) = self.conn.as_mut() else { return };
         match action {
             Action::Apply => {
+                // Once saved, hand the lights back so the mouse shows what
+                // it will keep, not the preview.
                 let result = conn
                     .dev
                     .apply_profile(&conn.profiles, conn.selected, &conn.draft)
+                    .and_then(|_| conn.dev.release_leds())
                     .and_then(|_| conn.reload());
                 match result {
                     Ok(()) => self.ok("Saved to the mouse."),
@@ -448,7 +467,7 @@ impl App {
             Action::Revert => {
                 conn.draft = conn.stored().profile.clone();
                 conn.sync_led_ui();
-                match conn.preview_leds() {
+                match conn.preview_leds().and_then(|_| conn.dev.release_leds()) {
                     Ok(()) => self.ok("Changes discarded."),
                     Err(e) => self.fail("Could not reset the lighting preview", e),
                 }
@@ -626,6 +645,7 @@ impl eframe::App for App {
                 conn.draft = conn.stored().profile.clone();
                 conn.sync_led_ui();
                 let _ = conn.preview_leds();
+                let _ = conn.dev.release_leds();
             }
         }
     }
@@ -1277,6 +1297,7 @@ fn lighting_ui(ui: &mut egui::Ui, conn: &mut Conn, action: &mut Option<Action>) 
                     EFFECT_OFF => "Off",
                     EFFECT_FIXED => "Fixed colour",
                     EFFECT_CYCLE => "Colour cycle",
+                    EFFECT_WAVE => "Colour wave",
                     EFFECT_BREATHING => "Breathing",
                     // Effects the library cannot build are not offered.
                     _ => continue,
@@ -1302,6 +1323,15 @@ fn lighting_ui(ui: &mut egui::Ui, conn: &mut Conn, action: &mut Option<Action>) 
                     );
                     ui.end_row();
                 }
+                if led.effect == EFFECT_WAVE {
+                    ui.label("One pass");
+                    ui.add(
+                        egui::Slider::new(&mut led.wave_ms, 1000..=20000)
+                            .step_by(500.0)
+                            .suffix(" ms"),
+                    );
+                    ui.end_row();
+                }
                 if led.effect == EFFECT_BREATHING {
                     ui.label("One breath");
                     ui.add(
@@ -1311,7 +1341,7 @@ fn lighting_ui(ui: &mut egui::Ui, conn: &mut Conn, action: &mut Option<Action>) 
                     );
                     ui.end_row();
                 }
-                if matches!(led.effect, EFFECT_CYCLE | EFFECT_BREATHING) {
+                if matches!(led.effect, EFFECT_CYCLE | EFFECT_WAVE | EFFECT_BREATHING) {
                     ui.label("Brightness");
                     ui.add(egui::Slider::new(&mut led.brightness, 1..=100).suffix("%"));
                     ui.end_row();

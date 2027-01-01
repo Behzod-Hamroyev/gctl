@@ -60,12 +60,13 @@ enum Command {
 
 #[derive(clap::Args, Clone)]
 struct LedArgs {
-    /// off, fixed, cycle or breathing; omit to show the current effect
+    /// off, fixed, cycle, wave or breathing; `stored` goes back to the
+    /// lighting saved in the mouse; omit to show the current effect
     effect: Option<LedKind>,
     /// Colour for fixed and breathing: a name (red, green, blue, white,
     /// yellow, cyan, magenta, orange, purple, pink) or RRGGBB hex
     color: Option<String>,
-    /// Length of one colour cycle or one breath in milliseconds
+    /// Length of one colour cycle, wave pass or breath in milliseconds
     #[arg(long, value_name = "MS")]
     period: Option<u16>,
     /// Brightness in percent for cycle and breathing
@@ -81,7 +82,9 @@ enum LedKind {
     Off,
     Fixed,
     Cycle,
+    Wave,
     Breathing,
+    Stored,
 }
 
 impl LedArgs {
@@ -118,11 +121,22 @@ impl LedArgs {
                     brightness: self.brightness,
                 }
             }
+            LedKind::Wave => {
+                no_color()?;
+                LedEffect::Wave {
+                    period_ms: self.period.unwrap_or(8000),
+                    direction: 1,
+                    brightness: self.brightness,
+                }
+            }
             LedKind::Breathing => LedEffect::Breathing {
                 color: color()?,
                 period_ms: self.period.unwrap_or(3000),
                 brightness: self.brightness,
             },
+            LedKind::Stored => {
+                return Err("`stored` is only for `gctl led`: it shows the saved lighting again".into())
+            }
         }))
     }
 
@@ -494,9 +508,18 @@ fn led_cmd(dev: &mut Device, args: &LedArgs) -> AnyResult<()> {
     if zones.is_empty() {
         return Err("this mouse has no controllable light".into());
     }
+    if matches!(args.effect, Some(LedKind::Stored)) {
+        dev.release_leds()?;
+        println!("The mouse is showing its stored lighting again.");
+        return Ok(());
+    }
     if let Some(effect) = args.effect()? {
         for zone in args.pick(&zones)? {
             dev.set_led(zone, &effect)?;
+        }
+        println!("Light set to: {effect}");
+        if dev.has_feature(feature::RGB_EFFECTS) {
+            println!("This lasts until the mouse is unplugged; `gctl led stored` goes back to the saved lighting, `gctl profile led ...` saves one.");
         }
     }
     for zone in &zones {
@@ -804,7 +827,7 @@ fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) 
         }
         ProfileCommand::Led { args } => {
             let Some(effect) = args.effect()? else {
-                return Err("give an effect: off, fixed <colour>, cycle or breathing <colour>".into());
+                return Err("give an effect: off, fixed <colour>, cycle, wave or breathing <colour>".into());
             };
             let zones = dev.led_zones()?;
             if zones.is_empty() {
@@ -855,7 +878,13 @@ fn profile_edit(dev: &mut Device, cmd: ProfileCommand, selected: Option<usize>) 
         println!("Stored profile already matches; nothing written.");
         return Ok(());
     }
+    let lights_changed = p.leds != stored.profile.leds;
     let copy = dev.apply_profile(&profiles, index, &p)?;
+    if lights_changed {
+        // If software had taken over the lights, let the mouse show what
+        // was just stored.
+        dev.release_leds()?;
+    }
     println!("Profile {} written to the mouse and verified.", index + 1);
     if let Some(path) = copy {
         println!("Previous profile saved to {}", path.display());
