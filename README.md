@@ -18,17 +18,18 @@ over hidraw using Logitech's HID++ 2.0 protocol.
 This is early software. Read this before pointing it at a mouse you care
 about.
 
-- **Confirmed on a real Logitech G304 / G305** (at an earlier revision):
-  reading settings, DPI, report rate, button remapping, lighting (live and
+- **Logitech G102 LIGHTSYNC: tested and working** with the current
+  revision. Reading settings, live DPI, stored report rate and DPI steps,
+  macros (stored and played back), lighting (live and stored, surviving a
+  replug), the startup-animation setting, and restoring the original profile
+  byte for byte.
+- **Logitech G304 / G305: tested and working** at an earlier revision.
+  Reading settings, DPI, report rate, button remapping, lighting (live and
   stored), and profile backup and restore.
-- **Confirmed on a real Logitech G102 LIGHTSYNC** (current revision): reading
-  settings, live DPI, storing report rate and DPI steps, macros (stored and
-  played back), lighting (live and stored, surviving a replug), and restoring
-  the original profile byte for byte.
-- **Not yet confirmed on real hardware:** mouse-button, media and repeating
-  macro steps, the G-Shift layer, mice with several profiles or several
-  lights, and every other model. These are checked only against simulated
-  mice.
+- **Not yet exercised on any real mouse:** macro steps that use mouse
+  buttons, media keys or the repeat modes, the G-Shift layer, and mice with
+  several profiles or several lights. These are checked only against
+  simulated mice, as is every model not named above.
 
 Every write is read back and verified, and the previous profile is saved
 first (see [Safety](#safety)). If you try a model that is not marked as
@@ -94,6 +95,12 @@ cargo install --path crates/gui      # graphical app, gctl-gui
 
 The binaries land in `~/.cargo/bin`. If the mouse is not found afterwards,
 unplug the receiver or cable and plug it back in.
+
+To get "G Mouse Settings" in your desktop's application menu:
+
+```sh
+cp data/gctl-gui.desktop ~/.local/share/applications/
+```
 
 Close other tools that talk to the mouse (Solaar, Piper, OpenRGB) while using
 this one. Tools that keep the mouse in "host mode" will override the stored
@@ -207,6 +214,21 @@ GCTL_MOCK=g502 gctl-gui
 
 Reports from real mice are the most useful contribution. `gctl info`,
 `gctl features` and `gctl profile --raw` show what a mouse reports.
+
+## Roadmap
+
+Roughly in order:
+
+1. A macro recorder in the GUI: capture key presses with their timing and
+   edit the result as a list.
+2. The newer onboard profile layouts (formats 6 to 8) and the "profile
+   management" feature, for the newest mice.
+3. Per-axis DPI and lift-off distance on mice that have them.
+4. Recorded-device fixtures, so a report from a real mouse becomes a
+   permanent test.
+5. A `.deb` package that installs both tools, the udev rule and the menu
+   entry.
+6. A picture of the mouse in the GUI with the buttons labelled.
 
 ## Acknowledgements
 

@@ -4,6 +4,11 @@ use std::path::PathBuf;
 
 /// Directory holding the safety copies (`$XDG_STATE_HOME/gctl`).
 pub fn state_dir() -> Option<PathBuf> {
+    // The library's own tests drive simulated mice; they must not leave
+    // files in, or overwrite, the user's real safety copies.
+    if cfg!(test) {
+        return None;
+    }
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;

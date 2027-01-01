@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=G Mouse Settings
+Comment=Configure Logitech G mice
+Exec=gctl-gui
+Icon=input-mouse
+Categories=Settings;HardwareSettings;
+Terminal=false
+StartupWMClass=gctl-gui
