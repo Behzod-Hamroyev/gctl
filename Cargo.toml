@@ -6,6 +6,8 @@ members = ["crates/hidpp", "crates/gctl", "crates/gui"]
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+authors = ["Behzod Hamroyev"]
+repository = "https://github.com/Behzod-Hamroyev/gctl"
 
 [profile.release]
 lto = true

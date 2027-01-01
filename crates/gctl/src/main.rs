@@ -324,7 +324,7 @@ fn open(path: Option<PathBuf>) -> AnyResult<Device> {
         Ok(Some(dev)) => Ok(dev),
         Ok(None) => Err("no Logitech HID++ 2.0 mouse found".into()),
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(
-            "permission denied opening the mouse; install udev/70-logitech-ghub.rules and replug it".into(),
+            "permission denied opening the mouse; install udev/70-gctl.rules and replug it".into(),
         ),
         Err(e) => Err(e.into()),
     }

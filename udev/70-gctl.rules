@@ -1,5 +1,5 @@
 # Let the logged-in desktop user talk to Logitech HID devices over hidraw.
-# Install: sudo cp 70-logitech-ghub.rules /etc/udev/rules.d/
+# Install: sudo cp 70-gctl.rules /etc/udev/rules.d/
 #          sudo udevadm control --reload && sudo udevadm trigger
 
 # USB cable and Lightspeed/Unifying receivers
